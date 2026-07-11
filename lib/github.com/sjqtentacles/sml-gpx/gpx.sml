@@ -8,6 +8,16 @@ struct
   type bbox = { minLat : real, minLon : real, maxLat : real, maxLon : real }
 
   val q = Char.chr 34
+
+  (* Real.toString's shortest-round-trip algorithm is not specified precisely
+     enough to guarantee identical output across implementations (e.g. MLton
+     prints 45.0 as "45", Poly/ML prints it as "45.0"). Serialized output uses
+     a fixed 6 decimal places instead (~11cm of GPS precision), which is both
+     deterministic across compilers and negative-zero-safe. *)
+  fun fmtReal (x : real) : string =
+    let val x' = if Real.== (x, 0.0) then 0.0 else x
+    in Real.fmt (StringCvt.FIX (SOME 6)) x' end
+
   fun splitLines s = String.tokens (fn c => c = #"\n") s
   fun getAttr line key =
     let val needle = key ^ "=" ^ String.str q
@@ -27,8 +37,8 @@ struct
   fun parseWpt line = { lat = parseReal line "lat", lon = parseReal line "lon", name = NONE }
   fun parse s = { wpts = List.map parseWpt (List.filter (String.isPrefix "<wpt") (splitLines s)) }
   fun wptLine (w as {lat, lon, name=_}) =
-    "<wpt lat=" ^ String.str q ^ Real.toString lat ^ String.str q
-    ^ " lon=" ^ String.str q ^ Real.toString lon ^ String.str q ^ "></wpt>"
+    "<wpt lat=" ^ String.str q ^ fmtReal lat ^ String.str q
+    ^ " lon=" ^ String.str q ^ fmtReal lon ^ String.str q ^ "></wpt>"
   fun serialize (d as {wpts}) = String.concatWith "\n" (List.map wptLine wpts)
   val earthR = 6371.0
   fun haversineRaw (lat1,lon1,lat2,lon2) =
@@ -104,10 +114,10 @@ struct
       fun optEl (tag, NONE) = ""
         | optEl (tag, SOME v) = "<" ^ tag ^ ">" ^ xmlEscape v ^ "</" ^ tag ^ ">"
       fun optReal (tag, NONE) = ""
-        | optReal (tag, SOME (v : real)) = "<" ^ tag ^ ">" ^ Real.toString v ^ "</" ^ tag ^ ">"
+        | optReal (tag, SOME (v : real)) = "<" ^ tag ^ ">" ^ fmtReal v ^ "</" ^ tag ^ ">"
       fun ptEl (p : pt) =
-        "<trkpt" ^ attr ("lat", Real.toString (#lat p))
-        ^ attr ("lon", Real.toString (#lon p)) ^ ">"
+        "<trkpt" ^ attr ("lat", fmtReal (#lat p))
+        ^ attr ("lon", fmtReal (#lon p)) ^ ">"
         ^ optReal ("ele", #ele p) ^ optEl ("time", #time p)
         ^ "</trkpt>"
       fun segEl ({points} : seg) =

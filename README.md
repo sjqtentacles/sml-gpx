@@ -38,6 +38,31 @@ Gpx.trackLengthKm trk        (* ~111.0 *)
 Gpx.totalAscent trk          (* 20.0 *)
 ```
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+parses waypoints, escapes XML, and computes track length/ascent/bbox for a
+literal 3-point ridge hike (output is byte-identical under MLton and Poly/ML):
+
+```
+Parsing waypoints:
+  parsed 2 waypoints
+  serialize round-trip:
+<wpt lat="45.000000" lon="7.000000"></wpt>
+<wpt lat="45.500000" lon="7.500000"></wpt>
+  haversineKm(a,b) = 135.79 km
+
+XML escaping:
+  xmlEscape = Tom &amp; Jerry&apos;s &lt;Hike&gt; &quot;2024&quot;
+
+Track metrics (a 3-point ridge hike):
+  trackLengthKm = 12.8465 km
+  totalAscent   = 250.00 m
+  bbox = [45.00..45.10 lat, 7.00..7.05 lon]
+  serializeTrack:
+<trk><name>Ridge Hike</name><trkseg><trkpt lat="45.000000" lon="7.000000"><ele>1200.000000</ele></trkpt><trkpt lat="45.050000" lon="7.050000"><ele>1450.000000</ele></trkpt><trkpt lat="45.100000" lon="7.020000"><ele>1300.000000</ele><time>2024-06-01T10:00:00Z</time></trkpt></trkseg></trk>
+```
+
 ## Scope and limitations
 
 - **Parsing is line-oriented** for waypoints — a pragmatic reader, **not** a
