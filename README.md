@@ -70,7 +70,7 @@ Track metrics (a 3-point ridge hike):
   parser. It reads the `lat`/`lon` attributes and the `<name>` child, and skips
   comments and CDATA; the track types are construct/serialize-only (there is no
   `<trk>` *parser* yet, only `serializeTrack`).
-- `lat`/`lon` must be plain decimals (`-33.86`; no exponent). `parse` skips a
+- `lat`/`lon` must be decimal numbers (`-33.86`; an exponent, `1.0E-5`, is accepted too). `parse` skips a
   waypoint without valid coordinates; `parseStrict` raises `Malformed`.
 - `serialize` emits a flat list of `<wpt>` elements, not a full GPX document
   with the `<gpx>` envelope; `serializeTrack` emits a single `<trk>` element.

@@ -93,6 +93,8 @@ fun run () = let
              ("1.0000,2.0000", "<wpt xlat=\"9\" note=\"lat='8' > \" lat=\"1\" lon=\"2\"/>")
   val () = reads "decimal forms" ("~1.5000,0.5000;5.0000,1.0000",
              "<wpt lat=\"-1.5\" lon=\".5\"/><wpt lat=\"5.\" lon=\" +1.0 \"/>")
+  val () = reads "exponents" ("10.0000,0.0200;~0.0030,120.0000",
+             "<wpt lat=\"1e1\" lon=\"2.0E-2\"/><wpt lat=\"-3E-3\" lon=\"1.2e+02\"/>")
   val () = reads "~ from older output is a minus sign"
              ("~33.8600,151.2000", "<wpt lat=\"~33.860000\" lon=\"151.200000\"></wpt>")
 
@@ -109,7 +111,11 @@ fun run () = let
     , ("decimal comma", "<wpt lat=\"45,5\" lon=\"7\"/>")
     , ("nan", "<wpt lat=\"nan\" lon=\"7\"/>")
     , ("inf", "<wpt lat=\"1\" lon=\"inf\"/>")
-    , ("exponent", "<wpt lat=\"1e1\" lon=\"7\"/>")
+    , ("exponent without digits", "<wpt lat=\"1e\" lon=\"7\"/>")
+    , ("text after the exponent", "<wpt lat=\"1e1x\" lon=\"7\"/>")
+    , ("exponent alone", "<wpt lat=\"e1\" lon=\"7\"/>")
+    , ("infinite value", "<wpt lat=\"1e999\" lon=\"7\"/>")
+    , ("huge exponent", "<wpt lat=\"1e99999999999\" lon=\"7\"/>")
     , ("text after the number", "<wpt lat=\"45N\" lon=\"7\"/>")
     , ("empty", "<wpt lat=\"\" lon=\"7\"/>")
     , ("lone point", "<wpt lat=\".\" lon=\"7\"/>")

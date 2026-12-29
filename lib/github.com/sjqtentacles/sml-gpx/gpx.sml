@@ -108,8 +108,11 @@ struct
         end
     in go (i, []) end
 
-  (* A whole xsd:decimal: sign, digits, point, no exponent. '~' is also taken
-     as a minus sign, because serialize used to write it. *)
+  (* The whole of str as sign, digits, point, digits and an optional exponent.
+     GPX itself (xsd:decimal) has no exponent, but some writers print small
+     values as "1.0E-5". '~' is also taken as a minus sign, because serialize
+     used to write it. An exponent of more than 4 digits is refused: compilers
+     disagree on what Real.fromString does with it. *)
   fun decimal str =
     let
       val t = Substring.dropl Char.isSpace
@@ -121,20 +124,32 @@ struct
           | SOME (#"+", r) => (false, r)
           | _ => (false, t)
       val (whole, rest) = Substring.splitl Char.isDigit body
-      val frac = case Substring.getc rest of
-                     NONE => SOME ""
-                   | SOME (#".", r) =>
-                       if Substring.isEmpty (Substring.dropl Char.isDigit r)
-                       then SOME (Substring.string r) else NONE
-                   | _ => NONE
+      val (frac, rest') =
+        case Substring.getc rest of
+            SOME (#".", r) => Substring.splitl Char.isDigit r
+          | _ => (Substring.full "", rest)
+      fun digits (sign, ds) =
+        if Substring.isEmpty ds orelse Substring.size ds > 4
+           orelse not (Substring.isEmpty (Substring.dropl Char.isDigit ds))
+        then NONE else SOME ("E" ^ sign ^ Substring.string ds)
+      fun exponent r =
+        case Substring.getc r of
+            SOME (#"-", ds) => digits ("~", ds)
+          | SOME (#"+", ds) => digits ("", ds)
+          | _ => digits ("", r)
+      val exp = case Substring.getc rest' of
+                    NONE => SOME ""
+                  | SOME (#"e", r) => exponent r
+                  | SOME (#"E", r) => exponent r
+                  | _ => NONE
       fun orZero "" = "0"
         | orZero ds = ds
     in
-      case (Substring.string whole, frac) of
-          (_, NONE) => NONE
-        | ("", SOME "") => NONE
-        | (w, SOME f) =>
-            (case Real.fromString (orZero w ^ "." ^ orZero f) of
+      case (Substring.string whole, Substring.string frac, exp) of
+          (_, _, NONE) => NONE
+        | ("", "", _) => NONE
+        | (w, f, SOME e) =>
+            (case Real.fromString (orZero w ^ "." ^ orZero f ^ e) of
                  SOME x => if Real.isFinite x then SOME (if neg then ~x else x)
                            else NONE
                | NONE => NONE)

@@ -19,7 +19,7 @@ sig
 
   (* Read every <wpt> with its lat/lon and its <name> child, if any. A waypoint
      whose start tag is not well formed, or whose lat or lon is missing or not a
-     plain decimal number, is skipped. *)
+     decimal number (an exponent is allowed), is skipped. *)
   val parse : string -> doc
 
   (* As `parse`, but raises `Malformed` for the first waypoint `parse` skips. *)
