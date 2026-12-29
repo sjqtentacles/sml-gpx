@@ -125,6 +125,13 @@ fun run () = let
   val () = checkString "parseStrict reads what parse reads"
              ("1.0000,2.0000", showD (G.parseStrict good))
 
+  (* Poly/ML 5.9.2 reads these decimals as half their value. *)
+  val () = check "coordinate that is a power of two"
+             (case G.parse "<wpt lat=\"2.220446049250313E-16\" lon=\"-2.220446049250313E-16\"/>" of
+                  {wpts=[{lat, lon, ...}]} =>
+                    Real.== (lat, Math.pow (2.0, ~52.0)) andalso Real.== (lon, ~ (Math.pow (2.0, ~52.0)))
+                | _ => false)
+
   val () = section "parse: names"
   fun named body = "<wpt lat=\"1\" lon=\"2\">" ^ body ^ "</wpt>"
   val () = reads "name" ("1.0000,2.0000,Camp", named "<ele>5</ele><name>Camp</name>")
