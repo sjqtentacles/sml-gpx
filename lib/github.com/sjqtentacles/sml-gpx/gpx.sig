@@ -15,8 +15,18 @@ sig
   (* A bounding box over a set of coordinates. *)
   type bbox = { minLat : real, minLon : real, maxLat : real, maxLon : real }
 
-  (* --- waypoint API (unchanged) --- *)
+  (* --- waypoint API --- *)
+
+  (* Read every <wpt> with its lat/lon and its <name> child, if any. A waypoint
+     whose start tag is not well formed, or whose lat or lon is missing or not a
+     plain decimal number, is skipped. *)
   val parse : string -> doc
+
+  (* As `parse`, but raises `Malformed` for the first waypoint `parse` skips. *)
+  exception Malformed of string
+  val parseStrict : string -> doc
+
+  (* One <wpt> element per line, with a <name> child when the name is SOME. *)
   val serialize : doc -> string
   val haversineKm : wpt * wpt -> real
 

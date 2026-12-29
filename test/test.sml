@@ -48,4 +48,96 @@ fun run () = let
   val () = checkBool "has trkpt" (true, String.isSubstring "<trkpt" xml)
   val () = checkBool "has ele" (true, String.isSubstring "<ele>" xml)
   val () = checkBool "has time" (true, String.isSubstring "<time>2020-01-01T00:00:00Z</time>" xml)
+
+  fun fix x = Real.fmt (StringCvt.FIX (SOME 4)) x
+  fun showW ({lat, lon, name} : G.wpt) =
+    fix lat ^ "," ^ fix lon ^ (case name of NONE => "" | SOME n => "," ^ n)
+  fun showD (d : G.doc) = String.concatWith ";" (List.map showW (#wpts d))
+  fun reads name (want, src) = checkString name (want, showD (G.parse src))
+  fun one (lat, lon, name) = G.serialize {wpts=[{lat=lat,lon=lon,name=name}]}
+
+  val () = section "serialize: signs and names"
+  val () = checkString "negative latitude"
+             ("<wpt lat=\"-33.860000\" lon=\"151.200000\"></wpt>", one (~33.86, 151.2, NONE))
+  val () = checkString "negative longitude"
+             ("<wpt lat=\"1.500000\" lon=\"-0.000001\"></wpt>", one (1.5, ~0.000001, NONE))
+  val () = checkString "no sign on a value that rounds to zero"
+             ("<wpt lat=\"0.000000\" lon=\"0.000000\"></wpt>", one (~0.0000001, ~0.0, NONE))
+  val () = checkString "name is written"
+             ("<wpt lat=\"1.000000\" lon=\"2.000000\"><name>Camp</name></wpt>",
+              one (1.0, 2.0, SOME "Camp"))
+  val () = checkString "serializeTrack signs"
+             ("<trk><trkseg><trkpt lat=\"-1.000000\" lon=\"-2.000000\"><ele>-3.500000</ele></trkpt></trkseg></trk>",
+              G.serializeTrack {name=NONE, segments=[{points=
+                [{lat= ~1.0, lon= ~2.0, ele=SOME ~3.5, time=NONE}]}]})
+
+  val () = section "parse: layout"
+  val () = reads "indented" ("45.0000,7.0000", "  <wpt lat=\"45.0\" lon=\"7.0\"></wpt>")
+  val () = reads "two on a line"
+             ("1.0000,2.0000;3.0000,4.0000", "<wpt lat=\"1\" lon=\"2\"/><wpt lat=\"3\" lon=\"4\"/>")
+  val () = reads "attributes on several lines"
+             ("1.0000,2.0000", "<wpt\n  lat=\"1\"\r\n\tlon=\"2\"\n>\n</wpt>")
+  val () = reads "inside a document"
+             ("1.0000,2.0000", "<?xml version=\"1.0\"?><gpx version=\"1.1\"><wpt lon=\"2\" lat=\"1\"></wpt></gpx>")
+  val () = reads "start tags without end tags" ("0.0000,0.0000;0.0000,1.0000",
+             "<wpt lat=\"0\" lon=\"0\">\n<wpt lat=\"0\" lon=\"1\">")
+  val () = reads "other tags are not waypoints" ("", "<wpts lat=\"1\" lon=\"2\"/><wpt")
+  val () = reads "comments and CDATA are skipped" ("3.0000,4.0000",
+             "<!-- <wpt lat=\"1\" lon=\"2\"/> --><![CDATA[<wpt lat=\"1\" lon=\"2\"/>]]><wpt lat=\"3\" lon=\"4\"/>")
+  val () = reads "empty text" ("", "")
+
+  val () = section "parse: attributes"
+  val () = reads "single quotes" ("45.5000,7.5000", "<wpt lat='45.5' lon='7.5'></wpt>")
+  val () = reads "spaces round =" ("1.0000,2.0000", "<wpt lat = \"1\" lon= \"2\"/>")
+  val () = reads "only whole attribute names count"
+             ("1.0000,2.0000", "<wpt xlat=\"9\" note=\"lat='8' > \" lat=\"1\" lon=\"2\"/>")
+  val () = reads "decimal forms" ("~1.5000,0.5000;5.0000,1.0000",
+             "<wpt lat=\"-1.5\" lon=\".5\"/><wpt lat=\"5.\" lon=\" +1.0 \"/>")
+  val () = reads "~ from older output is a minus sign"
+             ("~33.8600,151.2000", "<wpt lat=\"~33.860000\" lon=\"151.200000\"></wpt>")
+
+  val good = "<wpt lat=\"1\" lon=\"2\"/>"
+  fun malformed (name, w) =
+    ( reads (name ^ ": skipped") ("1.0000,2.0000;1.0000,2.0000", good ^ w ^ good)
+    ; checkBool (name ^ ": parseStrict raises Malformed")
+        (true, (ignore (G.parseStrict (good ^ w ^ good)); false)
+               handle G.Malformed _ => true | _ => false) )
+  val () = section "parse: malformed waypoints"
+  val () = List.app malformed
+    [ ("lat missing", "<wpt lon=\"7\"/>")
+    , ("lon missing", "<wpt lat=\"7\"></wpt>")
+    , ("decimal comma", "<wpt lat=\"45,5\" lon=\"7\"/>")
+    , ("nan", "<wpt lat=\"nan\" lon=\"7\"/>")
+    , ("inf", "<wpt lat=\"1\" lon=\"inf\"/>")
+    , ("exponent", "<wpt lat=\"1e1\" lon=\"7\"/>")
+    , ("text after the number", "<wpt lat=\"45N\" lon=\"7\"/>")
+    , ("empty", "<wpt lat=\"\" lon=\"7\"/>")
+    , ("lone point", "<wpt lat=\".\" lon=\"7\"/>")
+    , ("two signs", "<wpt lat=\"--1\" lon=\"7\"/>")
+    , ("unquoted", "<wpt lat=1 lon=2/>")
+    , ("unclosed quote", "<wpt lat=\"1 lon=\"2\"/>") ]
+  val () = checkString "parseStrict reads what parse reads"
+             ("1.0000,2.0000", showD (G.parseStrict good))
+
+  val () = section "parse: names"
+  fun named body = "<wpt lat=\"1\" lon=\"2\">" ^ body ^ "</wpt>"
+  val () = reads "name" ("1.0000,2.0000,Camp", named "<ele>5</ele><name>Camp</name>")
+  val () = reads "CDATA name" ("1.0000,2.0000,A & B", named "<name><![CDATA[A & B]]></name>")
+  val () = reads "character references"
+             ("1.0000,2.0000,\195\169A\226\130\172&nope;", named "<name>&#233;&#x41;&#x20AC;&nope;</name>")
+  val () = reads "only a direct child" ("1.0000,2.0000",
+             named "<extensions><x a=\"1\"/><name>no</name></extensions>")
+  val () = reads "not the next waypoint's name" ("1.0000,2.0000;3.0000,4.0000,B",
+             good ^ "<wpt lat=\"3\" lon=\"4\"><name>B</name></wpt>")
+  val trip = {wpts=[ {lat= ~33.86, lon= ~151.2, name=SOME "<A> & \"B\"'s &amp;"}
+                   , {lat=1.0, lon=2.0, name=NONE}, {lat=3.0, lon=4.0, name=SOME ""} ]}
+  val () = checkString "serialize then parse keeps everything"
+             (showD trip, showD (G.parse (G.serialize trip)))
+
+  val () = section "haversine: antipodal points"
+  val () = List.app
+    (fn (lat, lon) =>
+       checkRealTol 0.01 ("half the circumference from " ^ fix lat ^ "," ^ fix lon)
+         (20015.0868, G.haversineKm ({lat= ~lat,lon=lon-180.0,name=NONE}, {lat=lat,lon=lon,name=NONE})))
+    [(12.0,125.25), (0.0,180.0), (90.0,0.0), (33.3,77.7), (45.0,45.0), (71.25,10.5)]
 in Harness.run () end end

@@ -7,50 +7,19 @@ struct
   type track = { name : string option, segments : seg list }
   type bbox = { minLat : real, minLon : real, maxLat : real, maxLon : real }
 
+  exception Malformed of string
+
   val q = Char.chr 34
 
   (* Real.toString's shortest-round-trip algorithm is not specified precisely
      enough to guarantee identical output across implementations (e.g. MLton
      prints 45.0 as "45", Poly/ML prints it as "45.0"). Serialized output uses
      a fixed 6 decimal places instead (~11cm of GPS precision), which is both
-     deterministic across compilers and negative-zero-safe. *)
+     deterministic across compilers. The minus sign is '-', not SML's '~', and
+     a value that rounds to zero has none. *)
   fun fmtReal (x : real) : string =
-    let val x' = if Real.== (x, 0.0) then 0.0 else x
-    in Real.fmt (StringCvt.FIX (SOME 6)) x' end
-
-  fun splitLines s = String.tokens (fn c => c = #"\n") s
-  fun getAttr line key =
-    let val needle = key ^ "=" ^ String.str q
-        fun search i =
-          if i >= String.size line then NONE
-          else if String.isPrefix needle (String.extract (line, i, NONE)) then
-            let val start = i + String.size needle
-                fun endQ j = if j >= String.size line then j
-                             else if String.sub (line, j) = q then j else endQ (j+1)
-                val stop = endQ start
-            in SOME (String.substring (line, start, stop - start))
-            end
-            else search (i+1)
-    in search 0 end
-  fun parseReal line key =
-    case getAttr line key of SOME s => (case Real.fromString s of SOME x => x | NONE => 0.0) | NONE => 0.0
-  fun parseWpt line = { lat = parseReal line "lat", lon = parseReal line "lon", name = NONE }
-  fun parse s = { wpts = List.map parseWpt (List.filter (String.isPrefix "<wpt") (splitLines s)) }
-  fun wptLine (w as {lat, lon, name=_}) =
-    "<wpt lat=" ^ String.str q ^ fmtReal lat ^ String.str q
-    ^ " lon=" ^ String.str q ^ fmtReal lon ^ String.str q ^ "></wpt>"
-  fun serialize (d as {wpts}) = String.concatWith "\n" (List.map wptLine wpts)
-  val earthR = 6371.0
-  fun haversineRaw (lat1,lon1,lat2,lon2) =
-    let val dLat = (lat2 - lat1) * Math.pi / 180.0
-        val dLon = (lon2 - lon1) * Math.pi / 180.0
-        val rlat1 = lat1 * Math.pi / 180.0
-        val rlat2 = lat2 * Math.pi / 180.0
-        val h = Math.sin (dLat/2.0) * Math.sin (dLat/2.0)
-              + (Math.cos rlat1) * (Math.cos rlat2) * Math.sin (dLon/2.0) * Math.sin (dLon/2.0)
-    in 2.0 * earthR * Math.atan2 (Math.sqrt h, Math.sqrt (1.0-h)) end
-  fun haversineKm (a : wpt, b : wpt) =
-    haversineRaw (#lat a, #lon a, #lat b, #lon b)
+    let val s = Real.fmt (StringCvt.FIX (SOME 6)) (Real.abs x)
+    in if x < 0.0 andalso s <> "0.000000" then "-" ^ s else s end
 
   (* --- XML escaping --- *)
   fun xmlEscape s =
@@ -64,6 +33,266 @@ struct
           | #"'" => "&apos;"
           | _ => String.str c
     in String.concat (List.map esc (String.explode s)) end
+
+  (* --- waypoint reader ---
+     Scans the text for <wpt> start tags, wherever they are and however their
+     attributes are laid out; comments and CDATA sections are skipped. Not a
+     general XML parser. *)
+
+  datatype found = Found of wpt | Bad of string
+
+  fun isAt (s, i) p = Substring.isPrefix p (Substring.extract (s, i, NONE))
+
+  (* index of the first p at or after i, or the size of s *)
+  fun find (s, i) p =
+    let val (before', _) = Substring.position p (Substring.extract (s, i, NONE))
+    in i + Substring.size before' end
+
+  (* index just after the first p at or after i, or the size of s *)
+  fun past (s, i) p = Int.min (String.size s, find (s, i) p + String.size p)
+
+  fun skipSpace (s, i) =
+    if i < String.size s andalso Char.isSpace (String.sub (s, i))
+    then skipSpace (s, i + 1) else i
+
+  (* index just after the run of name characters at i *)
+  fun nameEnd (s, i) =
+    if i < String.size s
+       andalso not (Char.isSpace (String.sub (s, i)))
+       andalso not (Char.contains "=<>/\"'" (String.sub (s, i)))
+    then nameEnd (s, i + 1) else i
+
+  (* is there a start tag of this name at i? *)
+  fun tagAt (s, i) name =
+    let val j = i + 1 + String.size name
+    in isAt (s, i) ("<" ^ name) andalso j < String.size s
+       andalso (case String.sub (s, j) of
+                    #">" => true | #"/" => true | c => Char.isSpace c)
+    end
+
+  (* The attributes from i up to the tag's closing '>'. `next` is the index
+     after the tag, or where reading stopped if the tag is not well formed. *)
+  fun readAttrs (s, i) =
+    let
+      val n = String.size s
+      fun valueEnd (j, quote) =
+        if j >= n then NONE
+        else if String.sub (s, j) = quote then SOME j
+        else if String.sub (s, j) = #"<" then NONE   (* not legal in a value *)
+        else valueEnd (j + 1, quote)
+      fun go (i0, acc) =
+        let
+          val i = skipSpace (s, i0)
+          fun stop (ok, empty, next) =
+            {attrs = List.rev acc, ok = ok, empty = empty, next = next}
+        in
+          if i >= n then stop (false, false, n)
+          else if String.sub (s, i) = #">" then stop (true, false, i + 1)
+          else if isAt (s, i) "/>" then stop (true, true, i + 2)
+          else
+            let
+              val e = nameEnd (s, i)
+              val eq = skipSpace (s, e)
+              val v = if eq < n then skipSpace (s, eq + 1) else n
+            in
+              if e = i orelse v >= n orelse String.sub (s, eq) <> #"="
+                 orelse not (Char.contains "\"'" (String.sub (s, v)))
+              then stop (false, false, i)
+              else
+                case valueEnd (v + 1, String.sub (s, v)) of
+                    NONE => stop (false, false, i)
+                  | SOME j =>
+                      go (j + 1, (String.substring (s, i, e - i),
+                                  String.substring (s, v + 1, j - v - 1)) :: acc)
+            end
+        end
+    in go (i, []) end
+
+  (* A whole xsd:decimal: sign, digits, point, no exponent. '~' is also taken
+     as a minus sign, because serialize used to write it. *)
+  fun decimal str =
+    let
+      val t = Substring.dropl Char.isSpace
+                (Substring.dropr Char.isSpace (Substring.full str))
+      val (neg, body) =
+        case Substring.getc t of
+            SOME (#"-", r) => (true, r)
+          | SOME (#"~", r) => (true, r)
+          | SOME (#"+", r) => (false, r)
+          | _ => (false, t)
+      val (whole, rest) = Substring.splitl Char.isDigit body
+      val frac = case Substring.getc rest of
+                     NONE => SOME ""
+                   | SOME (#".", r) =>
+                       if Substring.isEmpty (Substring.dropl Char.isDigit r)
+                       then SOME (Substring.string r) else NONE
+                   | _ => NONE
+      fun orZero "" = "0"
+        | orZero ds = ds
+    in
+      case (Substring.string whole, frac) of
+          (_, NONE) => NONE
+        | ("", SOME "") => NONE
+        | (w, SOME f) =>
+            (case Real.fromString (orZero w ^ "." ^ orZero f) of
+                 SOME x => if Real.isFinite x then SOME (if neg then ~x else x)
+                           else NONE
+               | NONE => NONE)
+            handle Overflow => NONE
+    end
+
+  fun utf8 n =
+    let
+      fun chr i = String.str (Char.chr i)
+      fun tail i = chr (128 + i mod 64)
+    in
+      if n < 128 then chr n
+      else if n < 2048 then chr (192 + n div 64) ^ tail n
+      else if n < 65536 then
+        chr (224 + n div 4096) ^ tail (n div 64) ^ tail n
+      else
+        chr (240 + n div 262144) ^ tail (n div 4096) ^ tail (n div 64) ^ tail n
+    end
+
+  (* the inverse of xmlEscape, plus character references; a reference it does
+     not know is left as it is *)
+  fun xmlUnescape s =
+    let
+      fun number (radix, ds) =
+        let
+          fun digit c =
+            if Char.isDigit c then SOME (Char.ord c - 48)
+            else if radix = 16 andalso Char.isHexDigit c
+            then SOME (Char.ord (Char.toLower c) - 87) else NONE
+          (* 0 and the surrogates are not characters *)
+          fun go ([], n) = if n = 0 orelse (n >= 55296 andalso n < 57344)
+                           then NONE else SOME (utf8 n)
+            | go (c :: cs, n) =
+                case digit c of
+                    NONE => NONE
+                  | SOME d => let val m = n * radix + d
+                              in if m > 1114111 then NONE else go (cs, m) end
+        in go (String.explode ds, 0) end
+      fun entity "amp" = SOME "&"
+        | entity "lt" = SOME "<"
+        | entity "gt" = SOME ">"
+        | entity "quot" = SOME "\""
+        | entity "apos" = SOME "'"
+        | entity e =
+            if String.isPrefix "#x" e then number (16, String.extract (e, 2, NONE))
+            else if String.isPrefix "#" e then number (10, String.extract (e, 1, NONE))
+            else NONE
+      (* each piece after the first followed an '&' *)
+      fun piece p =
+        let
+          val (e, rest) = Substring.splitl (fn c => c <> #";") (Substring.full p)
+        in
+          if Substring.isEmpty rest then "&" ^ p
+          else case entity (Substring.string e) of
+                   SOME t => t ^ Substring.string (Substring.triml 1 rest)
+                 | NONE => "&" ^ p
+        end
+    in
+      case String.fields (fn c => c = #"&") s of
+          [] => ""
+        | first :: pieces => String.concat (first :: List.map piece pieces)
+    end
+
+  (* the text of the <name> child in a <wpt> body that starts at i *)
+  fun readName (s, i) =
+    let
+      val n = String.size s
+      fun text (i, acc) =
+        let
+          val j = find (s, i) "<"
+          val acc' = xmlUnescape (String.substring (s, i, j - i)) :: acc
+        in
+          if j >= n then NONE
+          else if isAt (s, j) "<![CDATA[" then
+            let val stop = find (s, j + 9) "]]>"
+            in text (past (s, j + 9) "]]>",
+                     String.substring (s, j + 9, stop - j - 9) :: acc') end
+          else if isAt (s, j) "<!--" then text (past (s, j + 4) "-->", acc')
+          else SOME (String.concat (List.rev acc'))
+        end
+      (* depth counts the open elements, so that only a direct child is read *)
+      fun go (i, depth) =
+        let val j = find (s, i) "<"
+        in
+          if j >= n orelse tagAt (s, j) "wpt" then NONE
+          else if isAt (s, j) "<!--" then go (past (s, j + 4) "-->", depth)
+          else if isAt (s, j) "<![CDATA[" then go (past (s, j + 9) "]]>", depth)
+          else if isAt (s, j) "</" then
+            if depth = 0 then NONE else go (past (s, j) ">", depth - 1)
+          else
+            let val {ok, empty, next, ...} = readAttrs (s, nameEnd (s, j + 1))
+            in
+              if not ok then NONE
+              else if depth = 0 andalso tagAt (s, j) "name" then
+                if empty then SOME "" else text (next, [])
+              else go (next, if empty then depth else depth + 1)
+            end
+        end
+    in go (i, 0) end
+
+  fun readWpt (s, i) =
+    let
+      val {attrs, ok, empty, next} = readAttrs (s, i + 4)
+      fun value key = Option.map #2 (List.find (fn (k, _) => k = key) attrs)
+      fun number key = Option.mapPartial decimal (value key)
+      fun bad key =
+        case value key of
+            NONE => Bad ("wpt without " ^ key)
+          | SOME v => Bad ("wpt with " ^ key ^ "=\"" ^ v ^ "\"")
+      val w =
+        if not ok then Bad "wpt start tag is not well formed"
+        else
+          case (number "lat", number "lon") of
+              (SOME lat, SOME lon) =>
+                Found { lat = lat, lon = lon,
+                        name = if empty then NONE else readName (s, next) }
+            | (NONE, _) => bad "lat"
+            | (_, NONE) => bad "lon"
+    in (w, next) end
+
+  fun scan s =
+    let
+      fun go (i, acc) =
+        let val j = find (s, i) "<"
+        in
+          if j >= String.size s then List.rev acc
+          else if isAt (s, j) "<!--" then go (past (s, j + 4) "-->", acc)
+          else if isAt (s, j) "<![CDATA[" then go (past (s, j + 9) "]]>", acc)
+          else if tagAt (s, j) "wpt" then
+            let val (w, next) = readWpt (s, j) in go (next, w :: acc) end
+          else go (j + 1, acc)
+        end
+    in go (0, []) end
+
+  fun parse s =
+    { wpts = List.mapPartial (fn Found w => SOME w | Bad _ => NONE) (scan s) }
+  fun parseStrict s =
+    { wpts = List.map (fn Found w => w | Bad m => raise Malformed m) (scan s) }
+
+  fun wptLine ({lat, lon, name} : wpt) =
+    "<wpt lat=" ^ String.str q ^ fmtReal lat ^ String.str q
+    ^ " lon=" ^ String.str q ^ fmtReal lon ^ String.str q ^ ">"
+    ^ (case name of NONE => "" | SOME nm => "<name>" ^ xmlEscape nm ^ "</name>")
+    ^ "</wpt>"
+  fun serialize (d as {wpts}) = String.concatWith "\n" (List.map wptLine wpts)
+  val earthR = 6371.0
+  fun haversineRaw (lat1,lon1,lat2,lon2) =
+    let val dLat = (lat2 - lat1) * Math.pi / 180.0
+        val dLon = (lon2 - lon1) * Math.pi / 180.0
+        val rlat1 = lat1 * Math.pi / 180.0
+        val rlat2 = lat2 * Math.pi / 180.0
+        val h = Math.sin (dLat/2.0) * Math.sin (dLat/2.0)
+              + (Math.cos rlat1) * (Math.cos rlat2) * Math.sin (dLon/2.0) * Math.sin (dLon/2.0)
+        (* rounding can take h just above 1 for antipodal points *)
+        val h' = if h > 1.0 then 1.0 else if h < 0.0 then 0.0 else h
+    in 2.0 * earthR * Math.atan2 (Math.sqrt h', Math.sqrt (1.0-h')) end
+  fun haversineKm (a : wpt, b : wpt) =
+    haversineRaw (#lat a, #lon a, #lat b, #lon b)
 
   (* --- track metrics --- *)
   fun allPoints ({segments, ...} : track) =
