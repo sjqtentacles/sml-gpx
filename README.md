@@ -18,7 +18,8 @@ type track = { name : string option, segments : seg list }
 type bbox  = { minLat : real, minLon : real, maxLat : real, maxLon : real }
 
 (* waypoints *)
-Gpx.parse gpxString          (* -> { wpts = [...] } *)
+Gpx.parse gpxString          (* -> { wpts = [...] }, skipping malformed ones *)
+Gpx.parseStrict gpxString    (* the same, but raises Gpx.Malformed instead *)
 Gpx.serialize doc            (* -> "<wpt lat=...>...</wpt>\n..." *)
 Gpx.haversineKm (a, b)       (* great-circle distance in km *)
 
@@ -65,11 +66,12 @@ Track metrics (a 3-point ridge hike):
 
 ## Scope and limitations
 
-- **Parsing is line-oriented** for waypoints — a pragmatic reader, **not** a
-  general XML parser. It expects each `<wpt>` on its own line and reads the
-  `lat`/`lon` attributes; the track types are construct/serialize-only (there is
-  no `<trk>` *parser* yet, only `serializeTrack`).
-- `name` is always `NONE` on `parse` (the waypoint element body is not read).
+- Parsing is a scan for `<wpt>` tags — a pragmatic reader, **not** a general XML
+  parser. It reads the `lat`/`lon` attributes and the `<name>` child, and skips
+  comments and CDATA; the track types are construct/serialize-only (there is no
+  `<trk>` *parser* yet, only `serializeTrack`).
+- `lat`/`lon` must be decimal numbers (`-33.86`; an exponent, `1.0E-5`, is accepted too). `parse` skips a
+  waypoint without valid coordinates; `parseStrict` raises `Malformed`.
 - `serialize` emits a flat list of `<wpt>` elements, not a full GPX document
   with the `<gpx>` envelope; `serializeTrack` emits a single `<trk>` element.
 - Distance uses a spherical earth (radius 6371 km); no ellipsoidal correction.
